@@ -98,7 +98,7 @@ h3 button{color:var(--accent);text-transform:none;letter-spacing:0;font-weight:5
 /* tabbar */
 .tabs{position:fixed;left:0;right:0;bottom:0;background:var(--tabbg);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
   border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:8px 0 calc(8px + env(safe-area-inset-bottom));z-index:5}
-.tabs button{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;color:var(--faint);width:76px}
+.tabs button{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;color:var(--faint);width:20%;max-width:76px}
 .tabs button span{font-size:21px;filter:grayscale(1) opacity(.6)}
 .tabs button.on{color:var(--text)} .tabs button.on span{filter:none}
 
@@ -153,6 +153,22 @@ h3 button{color:var(--accent);text-transform:none;letter-spacing:0;font-weight:5
   padding:10px 16px;border-radius:14px;font-size:14px;transition:.25s;z-index:20;box-shadow:0 8px 30px var(--shadow);max-width:90vw}
 .toast.on{transform:translate(-50%,0);opacity:1;visibility:visible}
 .hidden{display:none!important}
+/* recurring */
+.kbar{display:flex;height:10px;border-radius:5px;overflow:hidden;gap:2px;margin:4px 0 10px}
+.kbar div{min-width:3px}
+.klegend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--dim)}
+.klegend span{display:inline-flex;align-items:center;gap:5px}
+.klegend i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.tx.faded{opacity:.55}
+.tx .a small{display:block;font-size:11px;font-weight:500;color:var(--faint);text-align:right}
+.pill.up{background:rgba(255,90,95,.15);color:var(--red)} .pill.down{background:rgba(52,199,89,.15);color:var(--green)}
+.pill.new{background:rgba(94,139,255,.15);color:var(--accent)}
+.note{font-size:12px;color:var(--faint);text-align:center;margin:18px 10px 4px}
+.rcard{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:var(--r);padding:12px 16px;margin-top:4px;width:100%;text-align:left}
+.kpick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0 4px}
+.kpick button{background:var(--card2);border-radius:12px;padding:10px 6px;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:3px;border:2px solid transparent}
+.kpick button.on{border-color:var(--text)}
+.kpick button span{font-size:20px}
 </style>
 </head>
 <body>
@@ -161,6 +177,7 @@ h3 button{color:var(--accent);text-transform:none;letter-spacing:0;font-weight:5
 <nav class="tabs hidden" id="tabs">
   <button data-tab="overview" class="on"><span>🪙</span>Overview</button>
   <button data-tab="tx"><span>🧾</span>Transactions</button>
+  <button data-tab="recurring"><span>📅</span>Recurring</button>
   <button data-tab="reports"><span>📊</span>Reports</button>
   <button data-tab="settings"><span>⚙️</span>Settings</button>
 </nav>
@@ -182,6 +199,7 @@ const S = {
   cats: null,            // {income:[], expense:[]}
   rules: null, rulesSha: null,
   overrides: {}, ovSha: null, catsSha: null, acctNames: {}, acctSha: null,
+  rec: {kinds:{}, user:{}, candidates:{}}, recSha: null,   // recurring.json: kinds = Claude's verdicts, user = manual edits
   month: (()=>{ const d=new Date(); return {y:d.getFullYear(), m:d.getMonth()}; })(),
   tab: "overview", txFilter: "all", q: "", syncState: "ok"
 };
@@ -257,14 +275,15 @@ async function loadAll({silent=false}={}){
   if (cached && !S.data){
     try{
       S.data = await decryptEnv(cached.env, S.cfg.pass);
-      S.cats = cached.cats; S.rules = cached.rules; S.overrides = cached.overrides||{}; S.acctNames = cached.acctNames||{};
+      S.cats = cached.cats; S.rules = cached.rules; S.overrides = cached.overrides||{}; S.acctNames = cached.acctNames||{}; S.rec = normRec(cached.rec);
       render();
     }catch(e){ /* wrong pass -> fall through */ }
   }
   // 2) network
   setSync("loading");
   try{
-    const [envTxt, cats, rules, ov, an] = await Promise.all([ghRaw("data.enc.json"), ghJson("categories.json"), ghJson("rules.json"), ghJson("overrides.json"), ghJson("accounts.json")]);
+    const [envTxt, cats, rules, ov, an, rec] = await Promise.all([ghRaw("data.enc.json"), ghJson("categories.json"), ghJson("rules.json"), ghJson("overrides.json"), ghJson("accounts.json"), ghJson("recurring.json")]);
+    S.rec = normRec(rec.json); S.recSha = rec.sha;
     S.cats = cats.json || {income:[],expense:[]}; S.catsSha = cats.sha;
     S.rules = rules.json || {rules:[]}; S.rulesSha = rules.sha;
     S.overrides = ov.json || {}; S.ovSha = ov.sha;
@@ -272,12 +291,13 @@ async function loadAll({silent=false}={}){
     if (envTxt){
       const env = JSON.parse(envTxt);
       S.data = await decryptEnv(env, S.cfg.pass);
-      LS.set("cache", {env, cats:S.cats, rules:S.rules, overrides:S.overrides, acctNames:S.acctNames});
+      LS.set("cache", {env, cats:S.cats, rules:S.rules, overrides:S.overrides, acctNames:S.acctNames, rec:S.rec});
     } else if (!S.data){
       S.data = {accounts:{}, transactions:[], generated_at:null};
     }
     applyLocalOverrides();
     setSync("ok");
+    reportRecurringCandidates();
   }catch(e){
     console.warn(e);
     if (e.name==="OperationError") throw new Error("Wrong password");
@@ -433,6 +453,7 @@ function viewOverview(){
   h += coin({id:"__add_expense", name:"Add", icon:"+", color:"#000"}, 0, {cls:"add", text:""});
   h += `</div>`;
 
+  h += recurringTeaser();
   const recent = list.filter(t=>!isTransfer(t)).slice(0,6);
   h += `<h3>Recent <button data-goto="tx">See all</button></h3>${recent.length? `<div class="list">${recent.map(txRow).join("")}</div>` : `<div class="empty">${S.data.generated_at? "Nothing this month yet" : "Waiting for the first sync…"}</div>`}`;
   return h;
@@ -493,11 +514,235 @@ function viewSettings(){
     <button class="btn danger" id="logout">Sign out on this device</button>`;
 }
 
+/* =================== recurring payments =================== */
+/* Detection runs here, on the decrypted history. Only merchant names + cadence go to
+   recurring.json → the daily Claude task sets each one's kind (no amounts leave the device). */
+const KINDS = {
+  housing:     {name:"Housing",       icon:"🏠", color:"#5E5CE6"},
+  utilities:   {name:"Utilities",     icon:"💡", color:"#30B0C7"},
+  loan:        {name:"Loans",         icon:"🏦", color:"#FF9F0A"},
+  insurance:   {name:"Insurance",     icon:"🛡️", color:"#34C759"},
+  subscription:{name:"Subscriptions", icon:"🔄", color:"#BF5AF2"},
+  other:       {name:"Other bills",   icon:"📌", color:"#8E8E93"},
+};
+const KIND_ORDER = ["housing","utilities","loan","insurance","subscription","other"];
+const CADENCES = [
+  {id:"weekly",     name:"Weekly",         short:"wk",  days:7,      tol:1.5},
+  {id:"biweekly",   name:"Every 2 weeks",  short:"2wk", days:14,     tol:2.5},
+  {id:"monthly",    name:"Monthly",        short:"mo",  days:30.44,  tol:4.5},
+  {id:"quarterly",  name:"Quarterly",      short:"qtr", days:91.3,   tol:12},
+  {id:"semiannual", name:"Every 6 months", short:"6mo", days:182.6,  tol:20},
+  {id:"yearly",     name:"Yearly",         short:"yr",  days:365.25, tol:25},
+];
+const KIND_KW = [
+  ["loan",         /\b(loans?|mortgage|auto ?fin\w*|car ?payment|nelnet|navient|mohela|sallie ?mae|aidvantage|edfinancial|sofi|upstart|lending ?club|affirm|klarna|afterpay|student)\b/i],
+  ["insurance",    /\b(insur\w*|geico|progressive|allstate|state ?farm|lemonade|liberty ?mutual|nationwide|usaa|travelers|metlife|aflac|assurant)\b/i],
+  ["housing",      /\b(rent|rental|apartments?|apts?|propert(y|ies)|realty|residential|leasing|landlord|bilt|hoa|condo)\b/i],
+  ["utilities",    /\b(duquesne|peoples ?(gas|natural)|columbia ?gas|pwsa|water|electric\w*|energy|power|comcast|xfinity|verizon|visible|t-?mobile|mint ?mobile|at&?t|spectrum|internet|wireless|fios|utilit\w*)\b/i],
+  ["subscription", /\b(netflix|spotify|hulu|disney|hbo|max\.com|youtube|apple\.com|itunes|icloud|google ?(one|storage|play)|claude|anthropic|openai|chatgpt|adobe|microsoft|msft|dropbox|notion|github|prime|audible|kindle|patreon|substack|nytimes|wsj|medium|duolingo|peloton|gym|fitness|membership|subscr\w*|uworld|amboss|uptodate|nejm)\b/i],
+];
+const DAY = 86400e3;
+const median = a => { const b=[...a].sort((x,y)=>x-y), n=b.length; return n ? (n%2 ? b[n>>1] : (b[n/2-1]+b[n/2])/2) : 0; };
+const normRec = j => ({kinds:{}, user:{}, candidates:{}, ...(j||{})});
+const recMerchant = t => (t.merchant || (t.payee||t.description||"").replace(/[#*]?\d[\d\-\/.:]*/g," ")).replace(/\s+/g," ").trim().toLowerCase();
+const addMonths = (d, n) => { const x = new Date(d); const day = x.getDate(); x.setDate(1); x.setMonth(x.getMonth()+n);
+  x.setDate(Math.min(day, new Date(x.getFullYear(), x.getMonth()+1, 0).getDate())); return x; };
+
+/* Is this list of charges (sorted by date) a regular stream? */
+function cadenceOf(txs){
+  const n = txs.length; if (n<2) return null;
+  const ds = txs.map(t=>txDate(t).getTime()), iv = [];
+  for (let i=1;i<n;i++) iv.push((ds[i]-ds[i-1])/DAY);
+  if (iv.some(x=>x<2)) return null;                                     // two charges in 1–2 days → shopping, not a bill
+  const cad = CADENCES.find(c=>Math.abs(median(iv)-c.days)<=c.tol);
+  if (!cad) return null;
+  if (n < (cad.days<20 ? 4 : 2)) return null;                          // weekly/biweekly need more evidence
+  const ok = iv.filter(x => [1,2].some(k=>Math.abs(x-k*cad.days)<=cad.tol*1.6*k)).length;  // tolerate one skipped period
+  if (ok/iv.length < .75) return null;
+  const amts = txs.map(t=>-t.amount), mA = median(amts);
+  const fixed = amts.filter(a=>Math.abs(a-mA)<=Math.max(1, mA*.12)).length/n >= .75;
+  return {cad, fixed};
+}
+function guessKind(name, cat, amt, fixed){
+  for (const [k, re] of KIND_KW) if (re.test(name)) return k;
+  if (cat==="home") return amt>=600 ? "housing" : "utilities";
+  if (cat==="health") return "insurance";
+  if (fixed && amt<100 && ["personal","misc"].includes(cat)) return "subscription";
+  return "other";
+}
+
+let _recMemo = {key:null, val:null};
+function recurringStreams(){
+  const txs = S.data?.transactions||[];
+  const memoKey = txs.length+"|"+(S.data?.generated_at||"")+"|"+JSON.stringify(S.rec)+"|"+new Date().toDateString();
+  if (_recMemo.key===memoKey) return _recMemo.val;
+
+  const LOANISH = KIND_KW[0][1];
+  const groups = {};
+  for (const t of txs){
+    if (t.pending || t.amount>=0) continue;
+    if (isTransfer(t) && !LOANISH.test(t.description+" "+(t.merchant||""))) continue;   // card payments / own transfers are not bills
+    const m = recMerchant(t); if (!m) continue;
+    (groups[m] ||= []).push(t);
+  }
+  const now = Date.now(), streams = [];
+  for (const [m, all] of Object.entries(groups)){
+    all.sort((a,b)=>txDate(a)-txDate(b));
+    const u = S.rec.user[m]||{}, claude = S.rec.kinds[m];
+    const known = u.kind || (claude && claude!=="none");
+    const mk = (list, key) => {
+      const c = cadenceOf(list); if (!c) return;
+      const last = list[list.length-1], amts = list.map(t=>-t.amount);
+      const amt = c.fixed ? -last.amount : median(amts.slice(-3));
+      const name = (S.rec.user[key]||{}).name || u.name || prettyDesc(last);
+      const heur = guessKind(m+" "+(last.description||""), last.category, amt, c.fixed);
+      const uk = (S.rec.user[key]||{}).kind;
+      const kind = uk || u.kind || (claude && claude!=="none" ? claude : heur);
+      // variable amounts are only believable for bills (rent, utilities, loans, insurance)
+      if (!c.fixed && !known && !["housing","utilities","loan","insurance"].includes(heur)) return;
+      const lastD = txDate(last);
+      const next = c.cad.id==="monthly" ? addMonths(lastD,1) : c.cad.id==="quarterly" ? addMonths(lastD,3)
+                 : c.cad.id==="semiannual" ? addMonths(lastD,6) : c.cad.id==="yearly" ? addMonths(lastD,12) : new Date(+lastD + c.cad.days*DAY);
+      const active = now - lastD <= (c.cad.days + Math.max(c.cad.tol*2, 10))*DAY;
+      const prev = list.length>1 ? -list[list.length-2].amount : null;
+      const change = c.fixed && prev!=null && Math.abs(amt-prev) > Math.max(.5, prev*.01) ? amt-prev : 0;
+      streams.push({key, merchant:m, name, kind, kindSrc: uk||u.kind ? "you" : (claude && claude!=="none") ? "claude" : "auto",
+        cad:c.cad, fixed:c.fixed, amt, monthly: amt*30.44/c.cad.days, last:lastD, next, active, change,
+        isNew: list.length<=2, txs:list, hidden: !!(S.rec.user[key]?.hidden || u.hidden || claude==="none")});
+    };
+    const before = streams.length;
+    mk(all, m);
+    if (streams.length===before && all.length>=3 && !["groceries","dining"].includes(all[all.length-1].category)){
+      // one merchant, several plans (e.g. Apple: iCloud + Music) → split by amount
+      const byAmt = [...all].sort((a,b)=>a.amount-b.amount), clusters = [];
+      for (const t of byAmt){ const c = clusters[clusters.length-1];
+        if (c && Math.abs(t.amount - c[0].amount) <= Math.max(.01, -c[0].amount*.01)) c.push(t); else clusters.push([t]); }   // same exact price
+      for (const c of clusters) if (c.length>=3){ c.sort((a,b)=>txDate(a)-txDate(b)); mk(c, m+"|"+Math.round(-median(c.map(t=>t.amount)))); }
+    }
+  }
+  const vis = streams.filter(s=>!s.hidden);
+  const val = {
+    active:  vis.filter(s=>s.active).sort((a,b)=>b.monthly-a.monthly),
+    stopped: vis.filter(s=>!s.active && now-s.last < 200*DAY).sort((a,b)=>b.last-a.last),
+    hidden:  streams.filter(s=>s.hidden),
+    all: streams,
+  };
+  _recMemo = {key:memoKey, val};
+  return val;
+}
+
+/* Tell Claude about merchants it hasn't typed yet (names + cadence only, never amounts). */
+async function reportRecurringCandidates(){
+  try{
+    const {all} = recurringStreams();
+    const fresh = {};
+    for (const s of all) if (!(s.merchant in S.rec.kinds) && !(s.merchant in S.rec.candidates) && !S.rec.user[s.merchant]?.kind)
+      fresh[s.merchant] = {cadence:s.cad.id, example:(s.txs[s.txs.length-1].description||"").slice(0,60), category:s.txs[s.txs.length-1].category, fixed:s.fixed};
+    if (!Object.keys(fresh).length) return;
+    await updateRemote("recurring.json","recSha", j => { j = normRec(j);
+      for (const [m,v] of Object.entries(fresh)) if (!(m in j.kinds)) j.candidates[m] = v;
+      S.rec = j; return j; }, `recurring: ${Object.keys(fresh).length} new candidates`);
+  }catch(e){ console.warn("recurring candidates", e); }
+}
+
+const dueLabel = d => { const days = Math.round((new Date(d).setHours(0,0,0,0) - new Date().setHours(0,0,0,0))/DAY);
+  return days<0 ? "overdue" : days===0 ? "today" : days===1 ? "tomorrow" : days<7 ? `in ${days} days` : new Date(d).toLocaleDateString("en-US",{month:"short", day:"numeric"}); };
+const perLabel = s => `${s.fixed?"":"~"}${fmt(s.amt)}<small>/${s.cad.short}</small>`;
+
+function recRow(s, mode){
+  const k = KINDS[s.kind]||KINDS.other;
+  const pills = (s.change ? `<span class="pill ${s.change>0?"up":"down"}">${s.change>0?"↑":"↓"} ${fmt(Math.abs(s.change))}</span>` : "")
+              + (s.isNew && s.active ? `<span class="pill new">new</span>` : "");
+  const sub = mode==="stopped" ? `${s.cad.name} · last ${s.last.toLocaleDateString("en-US",{month:"short", day:"numeric"})}`
+            : `${s.cad.name} · next ${dueLabel(s.next)}`;
+  return `<div class="tx ${mode==="stopped"||mode==="hidden"?"faded":""}" data-rec="${esc(s.key)}">
+    <div class="ic" style="background:${k.color}">${k.icon}</div>
+    <div class="mid"><div class="t1">${esc(s.name)}${pills}</div><div class="t2">${sub}</div></div>
+    <div class="a num">${perLabel(s)}</div></div>`;
+}
+
+function viewRecurring(){
+  const {active, stopped, hidden} = recurringStreams();
+  const by = {}; for (const s of active) (by[s.kind] ||= []).push(s);
+  const sum = l => (l||[]).reduce((a,s)=>a+s.monthly,0);
+  const total = sum(active), subs = sum(by.subscription), bills = total - subs;
+  const gen = lastFetch(), ago = gen ? Math.round((Date.now()-gen)/3600000) : null;
+  let h = `<div class="top"><div class="month" style="padding-left:4px">Recurring</div>
+    <button class="sync ${S.syncState==="err"?"err":""}" id="refresh"><span class="dot"></span>${S.syncState==="loading"||S.bankSyncing?"Syncing…": ago===null?"No data": ago<1?"Updated just now": ago<24?`Updated ${ago}h ago`:`Updated ${Math.round(ago/24)}d ago`}</button></div>`;
+  if (!active.length && !stopped.length)
+    return h + `<div class="empty">No recurring payments found yet.<br>They appear after a merchant charges you at least twice on a regular schedule.</div>`;
+
+  h += `<div class="summary"><div><small>Per month</small><b class="num">${fmt(total)}</b></div>
+        <div><small>Bills & rent</small><b class="num">${fmt(bills)}</b></div>
+        <div><small>Subscriptions</small><b class="num">${fmt(subs)}</b></div></div>`;
+  const parts = KIND_ORDER.filter(k=>by[k]).map(k=>({k, v:sum(by[k])}));
+  h += `<div class="card"><div class="kbar">${parts.map(p=>`<div style="flex:${p.v};background:${KINDS[p.k].color}"></div>`).join("")}</div>
+    <div class="klegend">${parts.map(p=>`<span><i style="background:${KINDS[p.k].color}"></i>${KINDS[p.k].name} ${fmtShort(p.v)}</span>`).join("")}</div>
+    <div style="font-size:12px;color:var(--faint);margin-top:10px">Subscriptions cost ${fmt(subs*12)} a year · everything ${fmt(total*12)} a year</div></div>`;
+
+  const soon = active.filter(s=>s.next - Date.now() < 14*DAY).sort((a,b)=>a.next-b.next);
+  if (soon.length){
+    const due = soon.reduce((a,s)=>a+s.amt,0);
+    h += `<h3>Next 14 days <span class="num" style="text-transform:none">${fmt(due)}</span></h3><div class="list">${soon.map(s=>{
+      const k = KINDS[s.kind]||KINDS.other;
+      return `<div class="tx" data-rec="${esc(s.key)}"><div class="ic" style="background:${k.color}">${k.icon}</div>
+        <div class="mid"><div class="t1">${esc(s.name)}</div><div class="t2">${s.next.toLocaleDateString("en-US",{weekday:"short", month:"short", day:"numeric"})}${/^\w{3} \d/.test(dueLabel(s.next)) ? "" : " · "+dueLabel(s.next)}</div></div>
+        <div class="a num">${s.fixed?"":"~"}${fmt(s.amt)}</div></div>`; }).join("")}</div>`;
+  }
+  for (const k of KIND_ORDER) if (by[k])
+    h += `<h3>${KINDS[k].icon} ${KINDS[k].name} <span class="num" style="text-transform:none">${fmt(sum(by[k]))}/mo</span></h3><div class="list">${by[k].map(s=>recRow(s)).join("")}</div>`;
+  if (stopped.length) h += `<h3>Stopped charging</h3><div class="list">${stopped.map(s=>recRow(s,"stopped")).join("")}</div>`;
+  if (hidden.length)  h += `<h3>Marked not recurring</h3><div class="list">${hidden.map(s=>recRow(s,"hidden")).join("")}</div>`;
+  h += `<div class="note">Found automatically in your history · Claude sorts new ones into types daily · tap any to change</div>`;
+  return h;
+}
+
+function recurringTeaser(){
+  const {active} = recurringStreams(); if (!active.length) return "";
+  const total = active.reduce((a,s)=>a+s.monthly,0), nx = [...active].sort((a,b)=>a.next-b.next)[0];
+  return `<h3>Recurring</h3><button class="rcard" data-goto="recurring"><div class="ic" style="width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:#5E5CE6;font-size:17px">📅</div>
+    <div class="mid" style="flex:1;min-width:0"><div class="t1 num">${fmt(total)}/mo · ${active.length} payments</div>
+    <div class="t2" style="font-size:12px;color:var(--dim)">Next: ${esc(nx.name)} ${dueLabel(nx.next)}</div></div><div style="color:var(--faint)">›</div></button>`;
+}
+
+function openRec(key){
+  const s = recurringStreams().all.find(x=>x.key===key); if (!s) return;
+  let kind = s.kind;
+  const hist = [...s.txs].reverse().slice(0,12);
+  openSheet(`<h2>${esc(s.name)}</h2>
+    <div class="sub">${s.cad.name} · ${s.fixed?"fixed":"varies"} · ${fmt(s.amt)} per charge ≈ ${fmt(s.monthly)}/mo · ${fmt(s.monthly*12)}/yr<br>
+      ${s.active? `Next expected ${s.next.toLocaleDateString("en-US",{dateStyle:"medium"})}` : `Stopped — last charge ${s.last.toLocaleDateString("en-US",{dateStyle:"medium"})}`}
+      · type set by ${s.kindSrc==="you"?"you":s.kindSrc==="claude"?"Claude":"auto-detect"}</div>
+    <div class="field"><label>Type</label><div class="kpick">${KIND_ORDER.map(k=>`<button data-k="${k}" class="${k===kind?"on":""}"><span>${KINDS[k].icon}</span>${KINDS[k].name}</button>`).join("")}</div></div>
+    <div class="field"><label>Name</label><input id="rcName" value="${esc(s.name)}" maxlength="28"></div>
+    <button class="btn" id="rcSave">Save</button>
+    <h3>History</h3><div class="list">${hist.map(t=>`<div class="tx"><div class="mid"><div class="t1">${txDate(t).toLocaleDateString("en-US",{dateStyle:"medium"})}</div>
+      <div class="t2">${esc(acctName(t.account))}</div></div><div class="a num">${fmt(-t.amount)}</div></div>`).join("")}</div>
+    <button class="btn ${s.hidden?"ghost":"danger"}" id="rcHide">${s.hidden?"Show as recurring again":"Not a recurring payment"}</button>`);
+  $sheet.querySelectorAll("[data-k]").forEach(b=> b.onclick = () => { kind = b.dataset.k; $sheet.querySelectorAll("[data-k]").forEach(x=>x.classList.toggle("on", x===b)); });
+  const save = async (patch, msg) => {
+    closeSheet();
+    const apply = j => { j = normRec(j); const u = {...(j.user[s.key]||{}), ...patch};
+      for (const k of Object.keys(u)) if (u[k]===undefined || u[k]==="" || u[k]===false) delete u[k];
+      if (Object.keys(u).length) j.user[s.key] = u; else delete j.user[s.key];
+      if (patch.hidden===false && j.kinds[s.merchant]==="none") delete j.kinds[s.merchant];
+      return j; };
+    S.rec = apply(JSON.parse(JSON.stringify(S.rec))); render();
+    try{ await updateRemote("recurring.json","recSha", j => (S.rec = apply(j)), msg); toast("Saved"); }
+    catch(e){ console.warn(e); toast("Couldn’t save — check connection"); }
+  };
+  $sheet.querySelector("#rcSave").onclick = () => {
+    const nm = $sheet.querySelector("#rcName").value.trim();
+    save({kind: kind!==s.kind || s.kindSrc==="you" ? kind : undefined, name: nm && nm!==prettyDesc(s.txs[s.txs.length-1]) ? nm : undefined}, `recurring: ${s.merchant} → ${kind}`);
+  };
+  $sheet.querySelector("#rcHide").onclick = () => save({hidden: !s.hidden}, `recurring: ${s.merchant} ${s.hidden?"shown":"hidden"}`);
+}
+
 /* =================== render & routing =================== */
 function render(){
   if (!S.data || !S.cats) return;
   document.getElementById("tabs").classList.remove("hidden");
-  const v = {overview:viewOverview, tx:viewTx, reports:viewReports, settings:viewSettings}[S.tab];
+  const v = {overview:viewOverview, tx:viewTx, recurring:viewRecurring, reports:viewReports, settings:viewSettings}[S.tab];
   const qFocused = document.activeElement?.id==="q", pos = document.activeElement?.selectionStart;
   $app.innerHTML = v();
   if (qFocused){ const q=document.getElementById("q"); q.focus(); try{q.setSelectionRange(pos,pos);}catch{} }
@@ -520,6 +765,7 @@ $app.addEventListener("click", e=>{
   const go = t.closest("[data-goto]"); if (go){ S.tab = go.dataset.goto; S.txFilter="all"; return render(); }
   const f = t.closest("[data-filter]"); if (f){ S.txFilter = f.dataset.filter; return render(); }
   const ac = t.closest("[data-acct]"); if (ac) return openAcct(ac.dataset.acct);
+  const rs = t.closest("[data-rec]"); if (rs) return openRec(rs.dataset.rec);
   const tx = t.closest("[data-tx]"); if (tx) return openTx(tx.dataset.tx);
   const ed = t.closest("[data-edit]"); if (ed) return openCatEditor(ed.dataset.edit);
   const nw = t.closest("[data-new]"); if (nw) return openCatEditor(null, nw.dataset.new);
@@ -537,7 +783,7 @@ function shiftMonth(d){ const x = new Date(S.month.y, S.month.m+d, 1); S.month={
 let sx=null, sy=null;
 $app.addEventListener("touchstart", e=>{ sx=e.touches[0].clientX; sy=e.touches[0].clientY; }, {passive:true});
 $app.addEventListener("touchend", e=>{ if (sx===null) return; const dx=e.changedTouches[0].clientX-sx, dy=e.changedTouches[0].clientY-sy;
-  if (Math.abs(dx)>70 && Math.abs(dy)<40 && S.tab!=="settings") shiftMonth(dx<0?1:-1); sx=null; }, {passive:true});
+  if (Math.abs(dx)>70 && Math.abs(dy)<40 && S.tab!=="settings" && S.tab!=="recurring") shiftMonth(dx<0?1:-1); sx=null; }, {passive:true});
 
 /* =================== sheets =================== */
 const $sheet = document.getElementById("sheet"), $veil = document.getElementById("veil");
